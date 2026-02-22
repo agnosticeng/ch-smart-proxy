@@ -14,5 +14,7 @@ COPY . .
 RUN cargo build --release
 
 FROM debian:trixie-slim AS runtime
+LABEL org.opencontainers.image.source=https://github.com/agnosticeng/ch-smart-proxy
+
 COPY --from=builder /app/target/release/ch-smart-proxy /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/ch-smart-proxy"]
