@@ -24,3 +24,4 @@ tower = { version = "0.5.3", features = ["full"] }
 http = "1.4.0"
 sqlparser = "0.61.0"
 rstest = "0.26.1"
+serde-inline-default = "1.0.1"

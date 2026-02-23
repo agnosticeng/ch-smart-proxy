@@ -43,6 +43,7 @@ use crate::rewrite::{RewriteRule, util};
 
 // ── Rule ──────────────────────────────────────────────────────────────────────
 
+#[derive(Debug, Default)]
 pub struct MetabaseDimSearchRule;
 
 impl MetabaseDimSearchRule {
@@ -254,10 +255,11 @@ fn refs_table(expr: &Expr, tref: &str) -> bool {
 /// - `join_ref.fk_col`  → `dim_table.pk_col`  (equal by equi-join)
 /// - `dim_ref.col`      → `dim_table.col`      (expand alias)
 fn rewrite_order_expr(expr: &Expr, m: &Match) -> Expr {
-    if let Some((tbl, col)) = util::qualified_col(expr) {
-        if util::ident_matches(&tbl, &m.join_ref) && col.value == m.fk_col.value {
-            return util::qualified_col_expr(&m.dim_table, &m.pk_col);
-        }
+    if let Some((tbl, col)) = util::qualified_col(expr)
+        && util::ident_matches(&tbl, &m.join_ref)
+        && col.value == m.fk_col.value
+    {
+        return util::qualified_col_expr(&m.dim_table, &m.pk_col);
     }
     util::rewrite_col_refs(expr, &m.dim_ref, &m.dim_table)
 }
@@ -270,7 +272,7 @@ fn rewrite_order_by(order_by: Option<&OrderBy>, m: &Match) -> Option<OrderBy> {
                 .iter()
                 .map(|e| OrderByExpr {
                     expr: rewrite_order_expr(&e.expr, m),
-                    options: e.options.clone(),
+                    options: e.options,
                     with_fill: e.with_fill.clone(),
                 })
                 .collect(),

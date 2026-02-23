@@ -1,4 +1,4 @@
-use sqlparser::ast::{BinaryOperator, Expr, FunctionArg, FunctionArgExpr, Ident, ObjectName, TableAlias, TableFactor};
+use sqlparser::ast::{BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, ObjectName, Query, TableAlias, TableFactor};
 
 // ── Table / column name helpers ───────────────────────────────────────────────
 
@@ -19,6 +19,43 @@ pub fn table_name_and_ref(relation: &TableFactor) -> Option<(ObjectName, String)
         }
         _ => None,
     }
+}
+
+/// Check if a subquery is a simple passthrough (SELECT only, no WHERE/GROUP BY/etc).
+/// Returns `Some(())` if the subquery is a simple SELECT that just passes through columns.
+pub fn passthrough_subquery(query: &Query) -> Option<()> {
+    use sqlparser::ast::{GroupByExpr, SetExpr};
+    // Only allow a simple SELECT with no filtering or aggregation
+    if query.with.is_some()
+        || query.order_by.is_some()
+        || query.limit_clause.is_some()
+        || query.fetch.is_some()
+    {
+        return None;
+    }
+    match query.body.as_ref() {
+        SetExpr::Select(s) => {
+            let sel = s.as_ref();
+            let gby_empty = match &sel.group_by {
+                GroupByExpr::Expressions(v, _) => v.is_empty(),
+                _ => false,
+            };
+            if sel.selection.is_some()
+                || !gby_empty
+                || sel.having.is_some()
+                || sel.distinct.is_some()
+            {
+                return None;
+            }
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// Extract the last component of a function name (e.g., `db.schema.fn` → `fn`).
+pub fn fn_last_name(name: &sqlparser::ast::ObjectName) -> &str {
+    name.0.last().map(|p| p.as_ident().map(|i| i.value.as_str()).unwrap_or("")).unwrap_or("")
 }
 
 /// Extract `(qualifier, column)` from `tbl.col` or `db.tbl.col`.
@@ -58,6 +95,32 @@ pub fn collect_and_predicates<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
         }
         Expr::Nested(inner) => collect_and_predicates(inner, out),
         other => out.push(other),
+    }
+}
+
+/// Returns `true` if `expr` contains any column reference whose table qualifier
+/// matches `tref` (case-insensitive).
+#[allow(dead_code)]
+pub fn refs_table(expr: &Expr, tref: &str) -> bool {
+    match expr {
+        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
+            parts[parts.len() - 2].value.eq_ignore_ascii_case(tref)
+        }
+        Expr::BinaryOp { left, right, .. } => refs_table(left, tref) || refs_table(right, tref),
+        Expr::UnaryOp { expr: e, .. } | Expr::IsNull(e) | Expr::IsNotNull(e) | Expr::Nested(e) => {
+            refs_table(e, tref)
+        }
+        Expr::Function(f) => {
+            if let FunctionArguments::List(list) = &f.args {
+                list.args.iter().any(|a| {
+                    matches!(a, FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) if refs_table(e, tref))
+                })
+            } else {
+                false
+            }
+        }
+        Expr::Like { expr: e, .. } | Expr::ILike { expr: e, .. } => refs_table(e, tref),
+        _ => false,
     }
 }
 

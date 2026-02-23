@@ -1,5 +1,7 @@
+pub mod metabase_dim_hydrate;
 pub mod metabase_dim_search;
 
+pub use metabase_dim_hydrate::MetabaseDimHydrateRule;
 pub use metabase_dim_search::MetabaseDimSearchRule;
 
 use crate::rewrite::RewriteRule;
@@ -14,12 +16,14 @@ use crate::rewrite::RewriteRule;
 pub enum RuleKind {
     /// Rewrites Metabase dimension-search queries by eliminating the join.
     MetabaseDimSearch,
+    MetabaseDimHydrate,
 }
 
 impl RuleKind {
     pub fn into_rule(self) -> Box<dyn RewriteRule> {
         match self {
             RuleKind::MetabaseDimSearch => Box::new(MetabaseDimSearchRule::new()),
+            RuleKind::MetabaseDimHydrate => Box::new(MetabaseDimHydrateRule::new()),
         }
     }
 }

@@ -14,21 +14,14 @@ use figment::{
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Config {
+    #[serde(default)]
     server: server::ServerConfig,
+    #[serde(default)]
     proxy: proxy::ProxyConfig,
+    #[serde(default)]
     rules: Vec<RuleKind>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            server: server::ServerConfig::default(),
-            proxy: proxy::ProxyConfig::default(),
-            rules: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Args)]

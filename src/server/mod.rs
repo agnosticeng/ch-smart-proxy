@@ -6,28 +6,21 @@ use axum::{
     response::Response,
     routing::get,
 };
+use serde_inline_default::serde_inline_default;
 use sigterm::shutdown_signal;
 use std::net::SocketAddr;
 use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde_inline_default]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ServerConfig {
+    #[serde_inline_default("0.0.0.0:8888".to_string())]
     pub bind: String,
     #[serde(default)]
     pub enable_tracing: bool,
-    #[serde(default)]
+    #[serde_inline_default(true)]
     pub enable_error_logging: bool,
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        ServerConfig {
-            bind: "0.0.0.0:8888".to_owned(),
-            enable_tracing: false,
-            enable_error_logging: true,
-        }
-    }
 }
 
 pub async fn run_server(
@@ -55,7 +48,7 @@ pub async fn run_server(
         .into_future();
 
     tracing::info!("Server listening on {}", &config.bind);
-    Ok(server.await?)
+    server.await
 }
 
 fn router(proxy_router: Router) -> Router {

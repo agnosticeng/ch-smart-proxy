@@ -1,5 +1,5 @@
 use ch_smart_proxy::rewrite::maybe_rewrite;
-use ch_smart_proxy::rewrite::rules::MetabaseDimSearchRule;
+use ch_smart_proxy::rewrite::rules::{MetabaseDimHydrateRule, MetabaseDimSearchRule};
 use rstest::rstest;
 use sqlparser::{dialect::ClickHouseDialect, parser::Parser};
 use std::path::PathBuf;
@@ -14,9 +14,7 @@ fn normalize_sql(sql: &str) -> String {
 }
 
 #[rstest]
-fn metabase_dim_search_test(
-    #[files("tests/sql/rules/metabase_dim_search/*.input.sql")] input_path: PathBuf,
-) {
+fn execute_rule(#[files("tests/sql/rules/*/*.input.sql")] input_path: PathBuf) {
     let input_file_name =
         input_path.file_name().expect("cannot extract input file name").to_string_lossy();
 
@@ -28,7 +26,7 @@ fn metabase_dim_search_test(
     let expected = std::fs::read_to_string(&output_path).expect("failed to read output file");
 
     let rules: Vec<Box<dyn ch_smart_proxy::rewrite::RewriteRule>> =
-        vec![Box::new(MetabaseDimSearchRule::new())];
+        vec![Box::new(MetabaseDimHydrateRule::new()), Box::new(MetabaseDimSearchRule::new())];
 
     let (result, _) = maybe_rewrite(&input, &rules);
 

@@ -7,26 +7,19 @@ use axum::{
     middleware::map_request,
 };
 use axum_reverse_proxy::ReverseProxy;
+use serde_inline_default::serde_inline_default;
 use tower::ServiceBuilder;
 use tracing::{debug, info};
 
 use crate::rewrite::{self, RewriteRule};
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde_inline_default]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProxyConfig {
+    #[serde_inline_default("http://localhost:8123".to_owned())]
     pub upstream: String,
-    #[serde(default = "default_proxy_path")]
+    #[serde_inline_default("/".to_owned())]
     pub path: String,
-}
-
-fn default_proxy_path() -> String {
-    "/".to_owned()
-}
-
-impl Default for ProxyConfig {
-    fn default() -> Self {
-        ProxyConfig { upstream: "http://localhost:8123".to_owned(), path: "/".to_owned() }
-    }
 }
 
 pub fn create_proxy_router(config: &ProxyConfig, rules: Arc<Vec<Box<dyn RewriteRule>>>) -> Router {
@@ -34,12 +27,10 @@ pub fn create_proxy_router(config: &ProxyConfig, rules: Arc<Vec<Box<dyn RewriteR
 
     let proxy = ReverseProxy::new(&config.path, &config.upstream);
     let router: Router = proxy.into();
-    let app = router.layer(ServiceBuilder::new()).layer(map_request(move |req: Request<Body>| {
+    router.layer(ServiceBuilder::new()).layer(map_request(move |req: Request<Body>| {
         let rules = rules.clone();
         async move { rewrite_body(req, &rules).await }
-    }));
-
-    app
+    }))
 }
 
 async fn rewrite_body(
@@ -71,10 +62,10 @@ async fn rewrite_body(
 
             debug!(original = %original, rewritten = %rewritten, "rewritten query");
 
-            if parts.headers.contains_key(header::CONTENT_LENGTH) {
-                if let Ok(v) = rewritten.len().to_string().parse() {
-                    parts.headers.insert(header::CONTENT_LENGTH, v);
-                }
+            if parts.headers.contains_key(header::CONTENT_LENGTH)
+                && let Ok(v) = rewritten.len().to_string().parse()
+            {
+                parts.headers.insert(header::CONTENT_LENGTH, v);
             }
 
             Ok(Request::from_parts(parts, Body::from(rewritten)))
