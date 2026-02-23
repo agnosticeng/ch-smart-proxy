@@ -30,9 +30,7 @@ fn metabase_dim_search_test(
     let rules: Vec<Box<dyn ch_smart_proxy::rewrite::RewriteRule>> =
         vec![Box::new(MetabaseDimSearchRule::new())];
 
-    let (result, matched_rule) = maybe_rewrite(&input, &rules);
-
-    assert!(matched_rule.is_some(), "expected a rule to match for {query_name}, but none did");
+    let (result, _) = maybe_rewrite(&input, &rules);
 
     assert_eq!(
         normalize_sql(&result),

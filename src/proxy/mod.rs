@@ -69,7 +69,7 @@ async fn rewrite_body(
                 "query rewritten"
             );
 
-            debug!(original = %original, sql = %rewritten, "rewritten query");
+            debug!(original = %original, rewritten = %rewritten, "rewritten query");
 
             if parts.headers.contains_key(header::CONTENT_LENGTH) {
                 if let Ok(v) = rewritten.len().to_string().parse() {
