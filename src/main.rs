@@ -1,5 +1,6 @@
 mod cli;
 mod proxy;
+mod rewrite;
 mod server;
 
 use anyhow::Result;

@@ -50,11 +50,11 @@ pub async fn run_server(
     let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             shutdown_signal(cancel).await;
-            tracing::info!("shutdown signal received");
+            tracing::info!("Shutdown signal received");
         })
         .into_future();
 
-    tracing::info!("server listening on {}", &config.bind);
+    tracing::info!("Server listening on {}", &config.bind);
     Ok(server.await?)
 }
 

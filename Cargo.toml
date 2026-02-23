@@ -22,3 +22,5 @@ hyper = { version = "1", features = ["client", "http1"] }
 http-body-util = "0.1"
 tower = { version = "0.5.3", features = ["full"] }
 http = "1.4.0"
+sqlparser = "0.61.0"
+rstest = "0.26.1"
