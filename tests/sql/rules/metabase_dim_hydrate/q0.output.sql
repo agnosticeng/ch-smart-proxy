@@ -36,4 +36,5 @@ FROM
       `kwords`.`sites`
   ) AS `sites__via__content_site_id` ON `tmp`.`content_site_id` = `sites__via__content_site_id`.`id`
 ORDER BY
+  `count` DESC,
   `sites__via__content_site_id`.`name` ASC

@@ -38,7 +38,7 @@
 //! ) AS tmp
 //! LEFT JOIN (SELECT dim.pk, dim.label, ... FROM dim_table) AS dim
 //!     ON  tmp.fk = dim.pk
-//! ORDER BY dim.label ASC                 -- dim terms only
+//! ORDER BY count DESC, dim.label ASC     -- agg alias terms + dim terms
 //! ```
 //!
 //! ## Safety conditions
@@ -192,11 +192,24 @@ fn extract_match(select: &Select, query: &Query) -> Option<Match> {
         return None;
     }
 
-    // Split ORDER BY into inner (fact/agg) and outer (dim) terms
+    // Split ORDER BY:
+    //   inner: fact + agg alias terms (drives correct LIMIT inside the subquery)
+    //   outer: agg alias terms + dim terms (drives the final sort Metabase expects)
+    //
+    // A term is "fact-qualified" if it touches fact_ref; a bare alias like `count`
+    // touches neither table and must appear in *both* orders so the final result
+    // set is sorted by the user-specified sort keys.
     let (inner_order, outer_order) = match &query.order_by {
         Some(ob) => {
             if let OrderByKind::Expressions(exprs) = &ob.kind {
-                exprs.iter().cloned().partition(|o| !touches(&dim_ref, &o.expr))
+                let inner: Vec<_> =
+                    exprs.iter().filter(|o| !touches(&dim_ref, &o.expr)).cloned().collect();
+                let outer: Vec<_> = exprs
+                    .iter()
+                    .filter(|o| touches(&dim_ref, &o.expr) || !touches(&fact_ref, &o.expr))
+                    .cloned()
+                    .collect();
+                (inner, outer)
             } else {
                 (vec![], vec![])
             }
