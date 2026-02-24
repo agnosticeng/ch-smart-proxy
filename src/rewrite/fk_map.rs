@@ -16,10 +16,6 @@ pub struct ForeignKeyMap {
 }
 
 impl ForeignKeyMap {
-    pub fn empty() -> Self {
-        Self::default()
-    }
-
     /// Build from a raw string map (as parsed from config YAML).
     /// Keys and values are normalised to lowercase.
     pub fn from_raw(raw: HashMap<String, String>) -> Self {

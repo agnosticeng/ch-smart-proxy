@@ -49,10 +49,6 @@ pub struct MetabaseDimSearchRule {
 }
 
 impl MetabaseDimSearchRule {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn new_with_fk_map(fk_map: ForeignKeyMap) -> Self {
         Self { fk_map }
     }
@@ -115,7 +111,17 @@ fn extract_match(select: &Select, fk_map: &ForeignKeyMap) -> Option<Match> {
     let dim_predicates =
         split_where(select.selection.as_ref(), &dim_ref, &join_ref, &dim_table, fk_map, join)?;
 
-    Some(Match { dim_table, dim_ref, join_ref, pk_col, fk_col, name_col, id_alias, name_alias, dim_predicates })
+    Some(Match {
+        dim_table,
+        dim_ref,
+        join_ref,
+        pk_col,
+        fk_col,
+        name_col,
+        id_alias,
+        name_alias,
+        dim_predicates,
+    })
 }
 
 // ── JOIN helpers ──────────────────────────────────────────────────────────────
@@ -317,10 +323,10 @@ fn resolve_through_join(join: &Join, col_alias: &str) -> Option<(String, String)
                 _ => return None,
             };
             for item in &select.projection {
-                if let Some((alias, table_str, col_str)) = proj_alias_info(item) {
-                    if alias.eq_ignore_ascii_case(col_alias) {
-                        return Some((table_str, col_str));
-                    }
+                if let Some((alias, table_str, col_str)) = proj_alias_info(item)
+                    && alias.eq_ignore_ascii_case(col_alias)
+                {
+                    return Some((table_str, col_str));
                 }
             }
             None
@@ -350,8 +356,11 @@ fn proj_alias_info(item: &SelectItem) -> Option<(String, String, String)> {
         return None;
     }
     let col_str = parts.last()?.value.clone();
-    let table_str =
-        parts[..parts.len() - 1].iter().map(|i| i.value.to_lowercase()).collect::<Vec<_>>().join(".");
+    let table_str = parts[..parts.len() - 1]
+        .iter()
+        .map(|i| i.value.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(".");
     Some((alias, table_str, col_str))
 }
 
@@ -360,13 +369,10 @@ fn refs_table(expr: &Expr, tref: &str) -> bool {
         Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
             parts[parts.len() - 2].value.eq_ignore_ascii_case(tref)
         }
-        Expr::BinaryOp { left, right, .. } => {
-            refs_table(left, tref) || refs_table(right, tref)
+        Expr::BinaryOp { left, right, .. } => refs_table(left, tref) || refs_table(right, tref),
+        Expr::UnaryOp { expr: e, .. } | Expr::IsNull(e) | Expr::IsNotNull(e) | Expr::Nested(e) => {
+            refs_table(e, tref)
         }
-        Expr::UnaryOp { expr: e, .. }
-        | Expr::IsNull(e)
-        | Expr::IsNotNull(e)
-        | Expr::Nested(e) => refs_table(e, tref),
         Expr::Function(f) => {
             if let FunctionArguments::List(list) = &f.args {
                 list.args.iter().any(|a| {
@@ -456,7 +462,10 @@ fn build_query(m: &Match, original: &Query) -> Query {
         distinct: None,
         top: None,
         top_before_distinct: false,
-        projection: vec![proj(id_expr.clone(), &m.id_alias), proj(name_expr.clone(), &m.name_alias)],
+        projection: vec![
+            proj(id_expr.clone(), &m.id_alias),
+            proj(name_expr.clone(), &m.name_alias),
+        ],
         exclude: None,
         into: None,
         from: vec![from],
