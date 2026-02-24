@@ -53,6 +53,16 @@ pub fn passthrough_subquery(query: &Query) -> Option<()> {
     }
 }
 
+/// Convert an `ObjectName` to a dot-joined lowercase string, e.g. `"kwords.sites"`.
+pub fn object_name_to_str(name: &ObjectName) -> String {
+    name.0
+        .iter()
+        .filter_map(|p| p.as_ident())
+        .map(|i| i.value.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 /// Extract the last component of a function name (e.g., `db.schema.fn` → `fn`).
 pub fn fn_last_name(name: &sqlparser::ast::ObjectName) -> &str {
     name.0.last().map(|p| p.as_ident().map(|i| i.value.as_str()).unwrap_or("")).unwrap_or("")

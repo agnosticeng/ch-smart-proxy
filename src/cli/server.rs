@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::proxy;
-use crate::rewrite::{RewriteRule, rules::RuleKind};
+use crate::rewrite::{ForeignKeyMap, RewriteRule, rules::RuleKind};
 use crate::server;
 use anyhow::Result;
 use clap::Args;
@@ -12,6 +12,7 @@ use figment::{
 };
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -22,6 +23,8 @@ struct Config {
     proxy: proxy::ProxyConfig,
     #[serde(default)]
     rules: Vec<RuleKind>,
+    #[serde(default)]
+    foreign_keys: HashMap<String, String>,
 }
 
 #[derive(Debug, Args)]
@@ -41,8 +44,9 @@ impl ServerCommand {
 
         let cancel = CancellationToken::new();
 
+        let fk_map = ForeignKeyMap::from_raw(conf.foreign_keys);
         let rules: Arc<Vec<Box<dyn RewriteRule>>> =
-            Arc::new(conf.rules.into_iter().map(RuleKind::into_rule).collect());
+            Arc::new(conf.rules.into_iter().map(|r| r.into_rule(&fk_map)).collect());
 
         let p = proxy::create_proxy_router(&conf.proxy, rules);
         Ok(server::run_server(cancel, p, conf.server).await?)

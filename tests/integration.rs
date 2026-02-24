@@ -1,7 +1,11 @@
 use ch_smart_proxy::rewrite::maybe_rewrite;
 use ch_smart_proxy::rewrite::rules::{MetabaseDimHydrateRule, MetabaseDimSearchRule};
+use ch_smart_proxy::rewrite::ForeignKeyMap;
+use figment::{Figment, providers::{Format, Yaml}};
 use rstest::rstest;
+use serde::Deserialize;
 use sqlparser::{dialect::ClickHouseDialect, parser::Parser};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 fn normalize_sql(sql: &str) -> String {
@@ -11,6 +15,20 @@ fn normalize_sql(sql: &str) -> String {
         .map(|s| s.to_string())
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TestConfig {
+    #[serde(default)]
+    foreign_keys: HashMap<String, String>,
+}
+
+fn load_fk_map() -> ForeignKeyMap {
+    let config: TestConfig = Figment::new()
+        .merge(Yaml::file("tests/config.yaml"))
+        .extract()
+        .expect("failed to load tests/config.yaml");
+    ForeignKeyMap::from_raw(config.foreign_keys)
 }
 
 #[rstest]
@@ -25,8 +43,11 @@ fn execute_rule(#[files("tests/sql/rules/*/*.input.sql")] input_path: PathBuf) {
     let input = std::fs::read_to_string(&input_path).expect("failed to read input file");
     let expected = std::fs::read_to_string(&output_path).expect("failed to read output file");
 
-    let rules: Vec<Box<dyn ch_smart_proxy::rewrite::RewriteRule>> =
-        vec![Box::new(MetabaseDimHydrateRule::new()), Box::new(MetabaseDimSearchRule::new())];
+    let fk_map = load_fk_map();
+    let rules: Vec<Box<dyn ch_smart_proxy::rewrite::RewriteRule>> = vec![
+        Box::new(MetabaseDimHydrateRule::new()),
+        Box::new(MetabaseDimSearchRule::new_with_fk_map(fk_map)),
+    ];
 
     let (result, _) = maybe_rewrite(&input, &rules);
 

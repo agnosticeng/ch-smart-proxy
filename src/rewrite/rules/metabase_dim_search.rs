@@ -8,7 +8,7 @@
 //! FROM    <dim_table>   [AS <dim_alias>]
 //! [LEFT|INNER] JOIN <anything>  [AS <join_alias>]
 //!   ON  <dim>.<id> = <join>.<fk>
-//! WHERE   [join-only predicates  -- dropped]
+//! WHERE   [join-only predicates  -- dropped or translated via FK map]
 //!   AND   [dim-only predicates   -- kept]
 //! [GROUP BY / ORDER BY / LIMIT   -- preserved]
 //! ```
@@ -19,7 +19,7 @@
 //!    The join-side FK (equal to the dim PK via the equi-join) is also accepted
 //!    and replaced with the dim PK in the output.
 //! 3. No WHERE predicate references both table sides simultaneously.
-//!    Join-only predicates are silently dropped (vacuous after join removal).
+//!    Join-only predicates are either translated via the FK map or silently dropped.
 //!
 //! ## Rewritten to
 //!
@@ -27,7 +27,7 @@
 //! SELECT  <dim_table>.<id>    AS <id_alias>,
 //!         <dim_table>.<name>  AS <name_alias>
 //! FROM    <dim_table>
-//! WHERE   <dim-only predicates>
+//! WHERE   <dim-only predicates> [AND <translated join predicates>]
 //! GROUP BY <dim_table>.<id>, <dim_table>.<name>
 //! [ORDER BY / LIMIT — preserved]
 //! ```
@@ -39,16 +39,22 @@ use sqlparser::ast::{
     Select, SelectFlavor, SelectItem, SetExpr, Statement, TableAlias, TableFactor, TableWithJoins,
 };
 
-use crate::rewrite::{RewriteRule, util};
+use crate::rewrite::{ForeignKeyMap, RewriteRule, util};
 
 // ── Rule ──────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Default)]
-pub struct MetabaseDimSearchRule;
+pub struct MetabaseDimSearchRule {
+    fk_map: ForeignKeyMap,
+}
 
 impl MetabaseDimSearchRule {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    pub fn new_with_fk_map(fk_map: ForeignKeyMap) -> Self {
+        Self { fk_map }
     }
 }
 
@@ -66,7 +72,7 @@ impl RewriteRule for MetabaseDimSearchRule {
             SetExpr::Select(s) => s.as_ref(),
             _ => return None,
         };
-        let m = extract_match(select)?;
+        let m = extract_match(select, &self.fk_map)?;
         Some(Statement::Query(Box::new(build_query(&m, query))))
     }
 }
@@ -87,7 +93,7 @@ struct Match {
 
 // ── Core matching ─────────────────────────────────────────────────────────────
 
-fn extract_match(select: &Select) -> Option<Match> {
+fn extract_match(select: &Select, fk_map: &ForeignKeyMap) -> Option<Match> {
     // Exactly one FROM table with exactly one JOIN.
     let [from] = select.from.as_slice() else { return None };
     let [join] = from.joins.as_slice() else { return None };
@@ -104,9 +110,10 @@ fn extract_match(select: &Select) -> Option<Match> {
     let (id_alias, name_col, name_alias) =
         id_and_name(&select.projection, &dim_ref, &join_ref, &pk_col, &fk_col)?;
 
-    // WHERE: keep dim-only predicates, drop join-only predicates,
+    // WHERE: keep dim-only predicates, translate or drop join-only predicates,
     // bail if any predicate touches both sides simultaneously.
-    let dim_predicates = split_where(select.selection.as_ref(), &dim_ref, &join_ref)?;
+    let dim_predicates =
+        split_where(select.selection.as_ref(), &dim_ref, &join_ref, &dim_table, fk_map, join)?;
 
     Some(Match { dim_table, dim_ref, join_ref, pk_col, fk_col, name_col, id_alias, name_alias, dim_predicates })
 }
@@ -203,10 +210,17 @@ fn item_col(item: &SelectItem) -> Option<(&Expr, Option<Ident>)> {
 // ── WHERE helpers ─────────────────────────────────────────────────────────────
 
 /// Splits AND-joined predicates by table side:
-/// - dim-only  → kept (alias refs rewritten to canonical table name in output)
-/// - join-only → dropped (become vacuous after join removal)
-/// - both      → bail (`None`): semantics would change
-fn split_where(selection: Option<&Expr>, dim_ref: &str, join_ref: &str) -> Option<Vec<Expr>> {
+/// - dim-only      → kept as-is
+/// - join-only     → translation attempted via FK map; silently dropped on failure
+/// - both          → bail (`None`): semantics would change
+fn split_where(
+    selection: Option<&Expr>,
+    dim_ref: &str,
+    join_ref: &str,
+    dim_table: &ObjectName,
+    fk_map: &ForeignKeyMap,
+    join: &Join,
+) -> Option<Vec<Expr>> {
     let Some(expr) = selection else { return Some(vec![]) };
 
     let mut predicates = Vec::new();
@@ -215,12 +229,130 @@ fn split_where(selection: Option<&Expr>, dim_ref: &str, join_ref: &str) -> Optio
     let mut kept = Vec::new();
     for pred in predicates {
         match (refs_table(pred, dim_ref), refs_table(pred, join_ref)) {
-            (true, true) => return None,   // cross-side predicate — bail
-            (false, true) => {}            // join-only — drop (vacuous)
-            _ => kept.push(pred.clone()),  // dim-only or unqualified — keep
+            (true, true) => return None, // cross-side predicate — bail
+            (false, true) => {
+                // join-only — try to translate; silently drop on failure
+                if let Some(translated) =
+                    try_translate_join_pred(pred, join, join_ref, dim_table, fk_map)
+                {
+                    kept.push(translated);
+                }
+            }
+            _ => kept.push(pred.clone()), // dim-only or unqualified — keep
         }
     }
     Some(kept)
+}
+
+/// Try to translate a join-side equality predicate to an equivalent dim-side
+/// predicate using the FK map.
+///
+/// Only handles `join_ref.col = <constant>` where:
+/// - `col` resolves (through the join subquery) to a source column with an FK
+/// - the FK target is also referenced by a column on the dim table
+///
+/// Returns `None` for anything that cannot be safely translated (IS NOT NULL,
+/// function guards, cross-table expressions, unmapped columns, etc.).
+fn try_translate_join_pred(
+    pred: &Expr,
+    join: &Join,
+    join_ref: &str,
+    dim_table: &ObjectName,
+    fk_map: &ForeignKeyMap,
+) -> Option<Expr> {
+    let Expr::BinaryOp { left, op: BinaryOperator::Eq, right } = pred else { return None };
+
+    // Must be join_ref.col on the left; value side must be a plain constant.
+    let (tbl, col) = util::qualified_col(left)?;
+    if !util::ident_matches(&tbl, join_ref) {
+        return None;
+    }
+    // Reject if the right side references any table (not a constant).
+    if contains_col_ref(right) {
+        return None;
+    }
+
+    // Resolve col_alias through the join to the actual (source_table, col).
+    let (source_table_str, actual_col_str) = resolve_through_join(join, &col.value)?;
+
+    // Forward FK lookup.
+    let fk_key = format!("{}.{}", source_table_str, actual_col_str);
+    let fk_target = fk_map.lookup(&fk_key)?;
+
+    // Reverse FK lookup: find the dim table column pointing to the same target.
+    let dim_table_str = util::object_name_to_str(dim_table);
+    let dim_col_name = fk_map.reverse_lookup_col(&dim_table_str, fk_target)?;
+
+    // Build the rewritten predicate, preserving the original quote style.
+    let dim_col = Ident { value: dim_col_name.to_string(), ..col.clone() };
+    Some(Expr::BinaryOp {
+        left: Box::new(util::qualified_col_expr(dim_table, &dim_col)),
+        op: BinaryOperator::Eq,
+        right: right.clone(),
+    })
+}
+
+/// Returns true if `expr` contains any compound column reference (table.col).
+fn contains_col_ref(expr: &Expr) -> bool {
+    match expr {
+        Expr::CompoundIdentifier(parts) => parts.len() >= 2,
+        Expr::BinaryOp { left, right, .. } => contains_col_ref(left) || contains_col_ref(right),
+        Expr::Nested(e) => contains_col_ref(e),
+        _ => false,
+    }
+}
+
+/// Resolve a join-side column alias to its actual `(source_table_str, col_name)`.
+///
+/// For a plain table join, the alias IS the column name on that table.
+/// For a derived subquery, we walk the SELECT list to find the matching alias.
+fn resolve_through_join(join: &Join, col_alias: &str) -> Option<(String, String)> {
+    match &join.relation {
+        TableFactor::Table { name, .. } => {
+            Some((util::object_name_to_str(name), col_alias.to_string()))
+        }
+        TableFactor::Derived { subquery, .. } => {
+            let select = match subquery.body.as_ref() {
+                SetExpr::Select(s) => s.as_ref(),
+                _ => return None,
+            };
+            for item in &select.projection {
+                if let Some((alias, table_str, col_str)) = proj_alias_info(item) {
+                    if alias.eq_ignore_ascii_case(col_alias) {
+                        return Some((table_str, col_str));
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Extract `(alias, source_table_str, col_name)` from a passthrough SELECT item.
+///
+/// Handles both `db.table.col AS alias` and `db.table.col` (alias = col name).
+fn proj_alias_info(item: &SelectItem) -> Option<(String, String, String)> {
+    let (expr, alias) = match item {
+        SelectItem::ExprWithAlias { expr, alias } => (expr, alias.value.clone()),
+        SelectItem::UnnamedExpr(expr) => {
+            // CompoundIdentifier holds Vec<Ident> directly.
+            let col = match expr {
+                Expr::CompoundIdentifier(parts) => parts.last()?.value.clone(),
+                _ => return None,
+            };
+            (expr, col)
+        }
+        _ => return None,
+    };
+    let Expr::CompoundIdentifier(parts) = expr else { return None };
+    if parts.len() < 2 {
+        return None;
+    }
+    let col_str = parts.last()?.value.clone();
+    let table_str =
+        parts[..parts.len() - 1].iter().map(|i| i.value.to_lowercase()).collect::<Vec<_>>().join(".");
+    Some((alias, table_str, col_str))
 }
 
 fn refs_table(expr: &Expr, tref: &str) -> bool {

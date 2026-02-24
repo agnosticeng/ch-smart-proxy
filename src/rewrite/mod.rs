@@ -1,5 +1,8 @@
+pub mod fk_map;
 pub mod rules;
 pub mod util;
+
+pub use fk_map::ForeignKeyMap;
 
 use sqlparser::{ast::Statement, dialect::ClickHouseDialect, parser::Parser};
 

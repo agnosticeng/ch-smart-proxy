@@ -4,7 +4,7 @@ pub mod metabase_dim_search;
 pub use metabase_dim_hydrate::MetabaseDimHydrateRule;
 pub use metabase_dim_search::MetabaseDimSearchRule;
 
-use crate::rewrite::RewriteRule;
+use crate::rewrite::{ForeignKeyMap, RewriteRule};
 
 /// All available rewrite rules.
 ///
@@ -20,9 +20,11 @@ pub enum RuleKind {
 }
 
 impl RuleKind {
-    pub fn into_rule(self) -> Box<dyn RewriteRule> {
+    pub fn into_rule(self, fk_map: &ForeignKeyMap) -> Box<dyn RewriteRule> {
         match self {
-            RuleKind::MetabaseDimSearch => Box::new(MetabaseDimSearchRule::new()),
+            RuleKind::MetabaseDimSearch => {
+                Box::new(MetabaseDimSearchRule::new_with_fk_map(fk_map.clone()))
+            }
             RuleKind::MetabaseDimHydrate => Box::new(MetabaseDimHydrateRule::new()),
         }
     }
