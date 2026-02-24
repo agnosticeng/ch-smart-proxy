@@ -9,7 +9,7 @@ use axum::{
 use axum_reverse_proxy::ReverseProxy;
 use serde_inline_default::serde_inline_default;
 use tower::ServiceBuilder;
-use tracing::{debug, info};
+use tracing::{Level, debug, enabled, info, trace};
 
 use crate::rewrite::{self, RewriteRule};
 
@@ -49,18 +49,20 @@ async fn rewrite_body(
 
     match matched_rule {
         None => {
-            debug!(sql = %original, "query forwarded unchanged");
+            trace!(sql = %original, "query forwarded unchanged");
             Ok(Request::from_parts(parts, Body::from(rewritten)))
         }
         Some(rule_name) => {
-            info!(
-                rule = rule_name,
-                original_len = original.len(),
-                rewritten_len = rewritten.len(),
-                "query rewritten"
-            );
-
-            debug!(original = %original, rewritten = %rewritten, "rewritten query");
+            if enabled!(Level::DEBUG) {
+                debug!(rule = rule_name,original = %original, rewritten = %rewritten, "rewritten query");
+            } else {
+                info!(
+                    rule = rule_name,
+                    original_len = original.len(),
+                    rewritten_len = rewritten.len(),
+                    "query rewritten"
+                );
+            }
 
             if parts.headers.contains_key(header::CONTENT_LENGTH)
                 && let Ok(v) = rewritten.len().to_string().parse()
