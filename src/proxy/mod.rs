@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::{
     Router,
     body::Body,
@@ -7,7 +5,9 @@ use axum::{
     middleware::map_request,
 };
 use axum_reverse_proxy::ReverseProxy;
+use http::{Uri, uri::PathAndQuery};
 use serde_inline_default::serde_inline_default;
+use std::sync::Arc;
 use tower::ServiceBuilder;
 use tracing::{Level, debug, enabled, info, trace};
 
@@ -20,6 +20,8 @@ pub struct ProxyConfig {
     pub upstream: String,
     #[serde_inline_default("/".to_owned())]
     pub path: String,
+    #[serde_inline_default(Vec::new())]
+    pub query_params_to_drop: Vec<String>,
 }
 
 pub fn create_proxy_router(config: &ProxyConfig, rules: Arc<Vec<Box<dyn RewriteRule>>>) -> Router {
@@ -27,20 +29,38 @@ pub fn create_proxy_router(config: &ProxyConfig, rules: Arc<Vec<Box<dyn RewriteR
 
     let proxy = ReverseProxy::new(&config.path, &config.upstream);
     let router: Router = proxy.into();
+    let config = Arc::new(config.clone());
+
     router.layer(ServiceBuilder::new()).layer(map_request(move |req: Request<Body>| {
         let rules = rules.clone();
-        async move { rewrite_body(req, &rules).await }
+        let config = config.clone();
+        async move { rewrite(req, &rules, config).await }
     }))
 }
 
-async fn rewrite_body(
+async fn rewrite(
     request: Request<Body>,
     rules: &[Box<dyn RewriteRule>],
+    config: Arc<ProxyConfig>,
 ) -> Result<Request<Body>, StatusCode> {
-    debug!("headers={:?}", request.headers());
-    debug!("uri={:?}", request.uri());
+    let (mut request_parts, body) = request.into_parts();
+    let mut uri_parts = request_parts.uri.clone().into_parts();
 
-    let (mut parts, body) = request.into_parts();
+    if let Some(pq) = &uri_parts.path_and_query
+        && let Some(q) = pq.query()
+    {
+        let params: Vec<(String, String)> = form_urlencoded::parse(q.as_bytes())
+            .filter(|(k, _)| !config.query_params_to_drop.contains(&k.to_string()))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+
+        let q = form_urlencoded::Serializer::new(String::new()).extend_pairs(&params).finish();
+        let path_and_query: PathAndQuery = format!("{}?{}", pq.path(), q).parse().unwrap();
+        uri_parts.path_and_query = Some(path_and_query)
+    }
+
+    let uri = Uri::from_parts(uri_parts).unwrap();
+    request_parts.uri = uri;
 
     let original = axum::body::to_bytes(body, usize::MAX)
         .await
@@ -52,14 +72,17 @@ async fn rewrite_body(
 
     match matched_rule {
         None => {
-            trace!(sql = %original, "query forwarded unchanged");
-            Ok(Request::from_parts(parts, Body::from(rewritten)))
+            if enabled!(Level::TRACE) {
+                trace!(uri = request_parts.uri.to_string(), sql = %original, "query forwarded unchanged");
+            }
+            Ok(Request::from_parts(request_parts, Body::from(rewritten)))
         }
         Some(rule_name) => {
             if enabled!(Level::DEBUG) {
-                debug!(rule = rule_name,original = %original, rewritten = %rewritten, "rewritten query");
+                debug!(uri = request_parts.uri.to_string(),rule = rule_name, original = %original, rewritten = %rewritten, "rewritten query");
             } else {
                 info!(
+                    uri = request_parts.uri.to_string(),
                     rule = rule_name,
                     original_len = original.len(),
                     rewritten_len = rewritten.len(),
@@ -67,13 +90,13 @@ async fn rewrite_body(
                 );
             }
 
-            if parts.headers.contains_key(header::CONTENT_LENGTH)
+            if request_parts.headers.contains_key(header::CONTENT_LENGTH)
                 && let Ok(v) = rewritten.len().to_string().parse()
             {
-                parts.headers.insert(header::CONTENT_LENGTH, v);
+                request_parts.headers.insert(header::CONTENT_LENGTH, v);
             }
 
-            Ok(Request::from_parts(parts, Body::from(rewritten)))
+            Ok(Request::from_parts(request_parts, Body::from(rewritten)))
         }
     }
 }
