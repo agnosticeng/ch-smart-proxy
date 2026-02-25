@@ -37,6 +37,9 @@ async fn rewrite_body(
     request: Request<Body>,
     rules: &[Box<dyn RewriteRule>],
 ) -> Result<Request<Body>, StatusCode> {
+    debug!("headers={:?}", request.headers());
+    debug!("uri={:?}", request.uri());
+
     let (mut parts, body) = request.into_parts();
 
     let original = axum::body::to_bytes(body, usize::MAX)
